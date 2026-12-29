@@ -1,0 +1,57 @@
+name: release-retry
+
+# release が「マシンが割り当てられない」で止まったときだけ、落ちたジョブを流し直す。
+# タグの push や手での再実行のたびに、あと2回まで。ビルドやテストの失敗では流し直さない。
+# workflow_run は main にあるこのファイルで動く（タグの時点の内容ではない）。
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    # 流し直した回の結果は下のループが見る。自分が流し直した回で二重に起動しない。
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: マシン不足なら、10分おいて流し直す
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          run="repos/$GH_REPO/actions/runs/$RUN_ID"
+
+          no_runner() {
+            local jobs job notes
+            jobs=$(gh api "$run/attempts/$ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id') || exit 1
+            for job in $jobs; do
+              notes=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message') || exit 1
+              [[ "$notes" == *"not acquired by Runner"* ]] && return 0
+            done
+            return 1
+          }
+
+          last=$((ATTEMPT + 2))
+          while [ "$ATTEMPT" -lt "$last" ]; do
+            if ! no_runner; then
+              echo "マシン不足で止まったジョブはない"
+              exit 0
+            fi
+            echo "::notice::$ATTEMPT 回目はマシン不足。10分後に流し直す"
+            sleep 600
+            gh run rerun "$RUN_ID" --failed
+            ATTEMPT=$((ATTEMPT + 1))
+            until [ "$(gh api "$run" --jq '"\(.run_attempt) \(.status)"')" = "$ATTEMPT completed" ]; do
+              sleep 60
+            done
+          done
+          echo "2回流し直した。結果は release の実行を見る"

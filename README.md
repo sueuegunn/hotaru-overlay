@@ -86,6 +86,8 @@ macOS では初回にキーボードへのアクセス（入力監視）を許�
 4. GitHub の Releases で中身を確かめて公開する
 
 タグと `version` が違うときは、ビルドの前に止まる。
+GitHub のマシン不足でビルドが始まらなかったときは、10分おいて2回まで自動で流し直す
+（`.github/workflows/release-retry.yml`）。
 
 ## 確かめる
 
