@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "hotaru-overlay",
-  "version": "0.1.0",
   "identifier": "io.github.sueuegunn.hotaru-overlay",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -42,6 +41,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "-"
+    }
   }
 }

@@ -12,6 +12,21 @@ VIA 対応キーボードのキーマップを画面に半透明で出す常駐�
 | 配置 | VIA の定義ファイル（`.json`。`vendorId` / `productId` / `matrix` / `layouts.keymap`） | usevia.app の Design タブに読み込ませるもの。キーボードの作者が配っている |
 | キーマップ | VIA の Save で保存した `.layout.json` | usevia.app の Configure → SAVE + LOAD → Save |
 
+## インストール
+
+[Releases](https://github.com/sueuegunn/hotaru-overlay/releases) から落とす。
+
+| | ファイル |
+|---|---|
+| Windows | `…-setup.exe`（または `.msi`） |
+| macOS（Apple シリコン） | `…_aarch64.dmg` |
+| macOS（Intel） | `…_x64.dmg` |
+
+開発元の署名をしていないので、初回は OS に止められる。
+
+- Windows: 「WindowsによってPCが保護されました」で「詳細情報」→「実行」
+- macOS: 一度開いて閉じたあと、システム設定 →「プライバシーとセキュリティ」→「このまま開く」
+
 ## 初めて起動したとき
 
 何も登録されていないので、配置ファイルを選ぶダイアログが開き、続けてキーマップを
@@ -61,6 +76,17 @@ npm run tauri build      # 配布用（Windows なら msi / exe、macOS なら .
 macOS 用は macOS の上で、Windows 用は Windows の上でビルドする（Tauri はクロスビルドしない）。
 macOS では初回にキーボードへのアクセス（入力監視）を許可するよう聞かれることがある。
 
+## リリース
+
+バージョンは `src-tauri/Cargo.toml` の `version` だけに書く。
+
+1. `version` を上げ、`src-tauri` で `cargo check` を実行して `Cargo.lock` にも反映し、コミットして push する
+2. 同じ番号のタグを push する: `git tag v0.1.0 && git push origin v0.1.0`
+3. GitHub Actions（`.github/workflows/release.yml`）が Windows / macOS 版をビルドし、下書きの Release に載せる
+4. GitHub の Releases で中身を確かめて公開する
+
+タグと `version` が違うときは、ビルドの前に止まる。
+
 ## 確かめる
 
 ```sh
@@ -94,3 +120,7 @@ cargo run --bin probe -- <VIA の定義 .json>   # 窓なしでキーボード�
 VIA が保存するキーコード（`KC_A`、`MO(1)`、`LSFT(KC_9)` など）を短い凡例にする
 （`src/keycodes.ts`）。記号はトレイの「配列」で選んだ読み方で出す。キーコードはキーの
 場所を指すだけなので、同じ `LSFT(KC_SCLN)` が US では `:`、JIS では `+` になる。
+
+## ライセンス
+
+[MIT](LICENSE)

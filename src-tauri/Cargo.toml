@@ -1,8 +1,10 @@
 [package]
 name = "hotaru-overlay"
+# The only place the version is written; tauri.conf.json falls back to it.
 version = "0.1.0"
 description = "Keymap overlay for VIA keyboards"
 authors = ["sueuegunn"]
+license = "MIT"
 edition = "2021"
 # probe (src/bin) is a second binary; `tauri dev` must still start this one.
 default-run = "hotaru-overlay"
