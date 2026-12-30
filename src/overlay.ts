@@ -7,12 +7,13 @@
 // runs on every report from the keyboard, up to 250 a second.
 import { listen } from "@tauri-apps/api/event";
 
-import { getFiles, getState, type Files, type Place, type StatePayload } from "./api";
+import { getFiles, getState, type Files, type Place, type Stage, type StatePayload } from "./api";
 import { isTransparent, legend } from "./keycodes";
 
 const panel = document.getElementById("panel") as HTMLDivElement;
 const layerLabel = document.getElementById("layer") as HTMLSpanElement;
 const linkLabel = document.getElementById("link") as HTMLSpanElement;
+const progress = document.getElementById("progress") as HTMLDivElement;
 const board = document.getElementById("board") as HTMLDivElement;
 
 /**
@@ -39,15 +40,18 @@ let expiry: number | undefined;
 
 /**
  * Legend for a cell: the topmost active layer whose cell is not KC_TRNS, as
- * QMK itself resolves it. `dim` when it came from a layer below the top.
+ * QMK itself resolves it. `dim` when it came from a layer below the top, or
+ * when the key does nothing (KC_NO, or KC_TRNS all the way down).
  */
 function resolve(pick: (layer: number) => string | undefined): { text: string; dim: boolean } {
   for (let l = current.layer; l >= 0; l--) {
     if (l !== current.layer && !(current.active & (1 << l))) continue;
     const code = pick(l);
-    if (!isTransparent(code)) return { text: legend(code, current.host_layout), dim: l !== current.layer };
+    if (isTransparent(code)) continue;
+    const text = legend(code, current.host_layout);
+    return { text, dim: l !== current.layer || text === "" };
   }
-  return { text: "", dim: false };
+  return { text: "", dim: true };
 }
 
 /**
@@ -117,12 +121,19 @@ function linkText(): string {
       return "";
     case "down":
       return "キーボード未接続";
-    case "old_firmware":
-      return "ファームが 0xA3 に答えない（押したキーは光らない）";
+    case "locked":
+      return "キーを光らせるには、設定でキーボードを追加し直す";
     case "too_large":
-      return "マトリクスが 0xA3 の返事に収まらない";
+      return "マトリクスが大きすぎて、押したキーを光らせられない";
   }
 }
+
+/** What to do with the yellow keys, and how to get out of it. */
+const ADDING: Record<Stage, [string, string]> = {
+  hold: ["黄色のキーを、いっぱいになるまで全部同時に長押し", "やめるときは設定画面の「中断」"],
+  confirm: ["長押しするのは黄色のキー", "設定画面の「開始」を押してから"],
+  unlock: ["黄色のキーを、いっぱいになるまで全部同時に長押し", "その間は文字を打てません。やめるときは USB を抜く"],
+};
 
 function build() {
   const now = performance.now();
@@ -138,9 +149,13 @@ function build() {
     board.replaceChildren(msg);
     return;
   }
-  layerLabel.textContent = `Layer ${current.layer}${current.debug_layer === null ? "" : "（固定）"}`;
+  const hold = new Set(files.hold.map(([row, col]) => row * layout.cols + col));
+  const adding = current.adding && ADDING[current.adding];
+  layerLabel.textContent = adding
+    ? adding[0]
+    : `Layer ${current.layer}${current.debug_layer === null ? "" : "（固定）"}`;
   layerLabel.dataset.layer = String(current.layer);
-  linkLabel.textContent = linkText();
+  linkLabel.textContent = adding ? adding[1] : linkText();
 
   // Fit the whole board into whatever is left of the panel, keeping keys square.
   const header = layerLabel.parentElement as HTMLElement;
@@ -180,7 +195,7 @@ function build() {
   const els = layout.keys.map((k) => {
     const cell = k.row * layout.cols + k.col;
     const { text, dim } = resolve((l) => keymap.layers[l]?.[cell]);
-    const el = cap(k, text, "key" + (dim ? " dim" : ""));
+    const el = cap(k, text, "key" + (hold.has(cell) ? " hold" : dim || hold.size ? " dim" : ""));
     el.style.borderRadius = `${key * 0.14}px`;
     caps.set(`k${cell}`, el);
     return el;
@@ -241,6 +256,7 @@ function face(): string {
     current.layer,
     current.active,
     current.debug_layer,
+    current.adding,
     current.host_layout,
     JSON.stringify(current.link),
   ].join();
@@ -248,7 +264,10 @@ function face(): string {
 
 function render() {
   if (!files || !current) return;
-  panel.style.setProperty("--op", String(current.opacity));
+  const adding = current.adding !== null;
+  panel.style.setProperty("--op", String(adding ? 1 : current.opacity));
+  progress.classList.toggle("on", adding);
+  progress.style.setProperty("--done", String(current.progress));
   panel.classList.toggle("off", !current.enabled);
   if (!current.enabled) return;
   const f = face();

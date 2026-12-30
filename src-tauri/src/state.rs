@@ -1,11 +1,11 @@
 //! Everything the app displays lives here, in the Rust process.
 //!
 //! The overlay page is a dumb renderer: it holds no state of its own, it reads
-//! once and then waits for `state-changed`. The tray menu is the same idea by
-//! other means, so the two never disagree about what is showing.
+//! once and then waits for `state-changed`. The tray menu and the settings
+//! window are the same idea, so none of them disagree about what is showing.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -28,12 +28,13 @@ pub struct Settings {
     /// settings files written before it existed, hence the default.
     #[serde(default)]
     pub host_layout: HostLayout,
-    /// The VIA definition registered from the tray: where the keys are.
+    /// The registered keyboard being shown, by the layout file `files` keeps for it.
     #[serde(default)]
     pub layout_file: Option<PathBuf>,
-    /// VIA's save file registered from the tray: what the keys type.
+    /// A Vial unlock is under way. Still true at the next start when the app
+    /// went away in the middle, which leaves the keyboard unable to type.
     #[serde(default)]
-    pub keymap_file: Option<PathBuf>,
+    pub unlocking: bool,
 }
 
 impl Default for Settings {
@@ -44,7 +45,7 @@ impl Default for Settings {
             position: Position::default(),
             host_layout: HostLayout::default(),
             layout_file: None,
-            keymap_file: None,
+            unlocking: false,
         }
     }
 }
@@ -58,30 +59,6 @@ pub enum HostLayout {
     #[default]
     Us,
     Jis,
-}
-
-impl HostLayout {
-    /// The order of the tray menu.
-    pub const ALL: [HostLayout; 2] = [HostLayout::Us, HostLayout::Jis];
-
-    /// Also what the overlay page receives (src/keycodes.ts's HostLayout).
-    pub fn id(self) -> &'static str {
-        match self {
-            HostLayout::Us => "us",
-            HostLayout::Jis => "jis",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<HostLayout> {
-        HostLayout::ALL.into_iter().find(|h| h.id() == id)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            HostLayout::Us => "US",
-            HostLayout::Jis => "JIS",
-        }
-    }
 }
 
 /// The nine places the overlay can sit: the screen cut into a 3x3 grid.
@@ -101,7 +78,7 @@ pub enum Position {
 }
 
 impl Position {
-    /// Reading order, which is also the order of the tray menu.
+    /// Reading order.
     pub const ALL: [Position; 9] = [
         Position::TopLeft,
         Position::Top,
@@ -119,54 +96,42 @@ impl Position {
         let i = Position::ALL.iter().position(|p| *p == self).unwrap() as u8;
         (i % 3, i / 3)
     }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Position::TopLeft => "top_left",
-            Position::Top => "top",
-            Position::TopRight => "top_right",
-            Position::Left => "left",
-            Position::Center => "center",
-            Position::Right => "right",
-            Position::BottomLeft => "bottom_left",
-            Position::Bottom => "bottom",
-            Position::BottomRight => "bottom_right",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Position> {
-        Position::ALL.into_iter().find(|p| p.id() == id)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Position::TopLeft => "左上",
-            Position::Top => "上",
-            Position::TopRight => "右上",
-            Position::Left => "左",
-            Position::Center => "中央",
-            Position::Right => "右",
-            Position::BottomLeft => "左下",
-            Position::Bottom => "下",
-            Position::BottomRight => "右下",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "version", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Link {
     Down,
     Up,
-    /// Plugged in, but the firmware does not answer 0xA3 (or another version).
-    OldFirmware(u8),
-    /// The matrix does not fit the 0xA3 reply, so the keyboard is not asked.
+    /// A Vial keyboard that does not tell which keys are down until unlocked.
+    Locked,
+    /// The matrix does not fit the reply, so the keyboard is not asked.
     TooLarge,
+}
+
+/// Where adding a keyboard stands.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Watching for the hold through 0xA3; the keyboard works as usual.
+    Hold,
+    /// About to start Vial's unlock, which cannot be called off: asking first.
+    Confirm,
+    /// Vial's unlock is under way. Only pulling the plug stops it.
+    Unlock,
+}
+
+/// The keyboard being added, shown instead of `files`.
+pub struct Prompt {
+    pub files: Files,
+    pub stage: Stage,
+    /// How long the keys have been held, 0 to 1.
+    pub progress: f64,
 }
 
 pub struct AppState {
     pub settings: Mutex<Settings>,
-    /// Set from the tray menu to pin a layer while checking legends.
+    /// Set from the settings window to pin a layer while checking legends.
     pub debug_layer: Mutex<Option<u8>>,
     pub files: Mutex<Files>,
     /// Bumped whenever the layout is reloaded, so the HID thread reconnects
@@ -174,15 +139,23 @@ pub struct AppState {
     pub generation: AtomicU64,
     pub link: Mutex<Link>,
     pub board: Mutex<Option<Reply>>,
+    pub prompt: Mutex<Option<Prompt>>,
+    /// Asked for from the settings window, done by the HID thread: add a keyboard,
+    /// go on from `Stage::Confirm`, call it off.
+    pub add: AtomicBool,
+    pub start: AtomicBool,
+    pub cancel: AtomicBool,
 }
 
-/// The two registered files as last read. `problem` is what the overlay says
+/// The shown keyboard's two files as last read. `problem` is what the overlay says
 /// instead of drawing, when either is missing or does not read.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Files {
     pub layout: Option<Layout>,
     pub keymap: Option<Keymap>,
     pub problem: Option<String>,
+    /// Cells to point out, `(row, col)`: the keys to hold to unlock.
+    pub hold: Vec<(usize, usize)>,
 }
 
 impl AppState {
@@ -194,6 +167,10 @@ impl AppState {
             generation: AtomicU64::new(0),
             link: Mutex::new(Link::Down),
             board: Mutex::new(None),
+            prompt: Mutex::new(None),
+            add: AtomicBool::new(false),
+            start: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
         }
     }
 }
@@ -210,9 +187,13 @@ pub struct StatePayload {
     pub debug_layer: Option<u8>,
     pub link: Link,
     /// One bitmask per matrix row, bit = column: down now or since the last ask.
-    pub pressed: Vec<u16>,
+    pub pressed: Vec<u32>,
     /// Bit 0: the knob turned CCW since the last ask, bit 1: CW.
     pub knob: u8,
+    /// While a keyboard is being added: where that stands, and how long its
+    /// keys have been held, 0 to 1.
+    pub adding: Option<Stage>,
+    pub progress: f64,
 }
 
 fn settings_path(app: &AppHandle) -> Option<PathBuf> {
@@ -220,10 +201,13 @@ fn settings_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 pub fn load_settings(app: &AppHandle) -> Settings {
-    settings_path(app)
+    let mut s: Settings = settings_path(app)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Up to 0.1.0 this was a file picked by hand, which is no longer read.
+    s.layout_file = s.layout_file.filter(|p| crate::files::is_board(app, p));
+    s
 }
 
 pub fn save_settings(app: &AppHandle, s: &Settings) {
@@ -247,7 +231,11 @@ pub fn snapshot(app: &AppHandle) -> StatePayload {
     let settings = state.settings.lock().unwrap().clone();
     let debug_layer = *state.debug_layer.lock().unwrap();
     let link = *state.link.lock().unwrap();
-    let board = state.board.lock().unwrap().clone();
+    let (adding, progress) =
+        state.prompt.lock().unwrap().as_ref().map_or((None, 0.0), |p| (Some(p.stage), p.progress));
+    // The prompt is about another keyboard, or about this one typing nothing.
+    let board = state.board.lock().unwrap().clone().filter(|_| adding.is_none());
+    let debug_layer = debug_layer.filter(|_| adding.is_none());
 
     let (live, pressed, knob) = match board {
         Some(r) => (r.layer_state | r.default_layer_state, r.rows, r.knob),
@@ -259,7 +247,7 @@ pub fn snapshot(app: &AppHandle) -> StatePayload {
     };
 
     StatePayload {
-        enabled: settings.enabled,
+        enabled: settings.enabled || adding.is_some(),
         opacity: settings.opacity,
         host_layout: settings.host_layout,
         layer: top_layer(active),
@@ -268,12 +256,36 @@ pub fn snapshot(app: &AppHandle) -> StatePayload {
         link,
         pressed,
         knob,
+        adding,
+        progress,
     }
+}
+
+/// What the page draws: the registered files, or the keyboard being added.
+pub fn shown_files(app: &AppHandle) -> Files {
+    let state = app.state::<AppState>();
+    let prompt = state.prompt.lock().unwrap().as_ref().map(|p| p.files.clone());
+    prompt.unwrap_or_else(|| state.files.lock().unwrap().clone())
+}
+
+pub fn set_prompt(app: &AppHandle, prompt: Option<(Files, Stage)>) {
+    *app.state::<AppState>().prompt.lock().unwrap() =
+        prompt.map(|(files, stage)| Prompt { files, stage, progress: 0.0 });
+    let _ = app.emit("files-changed", shown_files(app));
+    publish(app);
+}
+
+pub fn set_progress(app: &AppHandle, progress: f64) {
+    if let Some(p) = app.state::<AppState>().prompt.lock().unwrap().as_mut() {
+        p.progress = progress;
+    }
+    let _ = app.emit("state-changed", snapshot(app));
 }
 
 /// Push the current state everywhere it is displayed. Call after every change.
 pub fn publish(app: &AppHandle) {
     let _ = app.emit("state-changed", snapshot(app));
+    let _ = app.emit("settings-changed", ());
     crate::tray::refresh(app);
 }
 
@@ -322,20 +334,6 @@ mod tests {
         assert_eq!(Position::Top.cell(), (1, 0));
         assert_eq!(Position::Center.cell(), (1, 1));
         assert_eq!(Position::BottomRight.cell(), (2, 2));
-        for p in Position::ALL {
-            assert_eq!(Position::from_id(p.id()), Some(p));
-            // The menu id and the settings file spell it the same way.
-            assert_eq!(serde_json::to_string(&p).unwrap(), format!("\"{}\"", p.id()));
-        }
-    }
-
-    #[test]
-    fn host_layouts_spell_one_way() {
-        for h in HostLayout::ALL {
-            assert_eq!(HostLayout::from_id(h.id()), Some(h));
-            // The menu id, the settings file and the page all spell it the same way.
-            assert_eq!(serde_json::to_string(&h).unwrap(), format!("\"{}\"", h.id()));
-        }
     }
 
     #[test]
@@ -344,6 +342,6 @@ mod tests {
         assert_eq!(s.position, Position::Center);
         assert_eq!(s.host_layout, HostLayout::Us);
         assert!(!s.enabled);
-        assert!(s.layout_file.is_none() && s.keymap_file.is_none());
+        assert!(s.layout_file.is_none());
     }
 }

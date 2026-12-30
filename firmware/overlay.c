@@ -1,7 +1,8 @@
-// What a QMK + VIA firmware needs so the overlay can light the keys under
-// your fingers and follow the layer. Paste into your keyboard's (or keymap's)
-// .c file. Without it the overlay still draws layer 0, but says the firmware
-// does not answer 0xA3.
+// What a Vial firmware can add so the overlay lights the keys under your
+// fingers and follows the layer without the keyboard staying unlocked. Paste
+// into your keyboard's (or keymap's) .c file. Without it the overlay asks in
+// Vial's own way, which needs an unlock after every plug-in, and guesses the
+// layer from the keys held.
 //
 // It rides VIA's raw HID: an id VIA does not use (VIA's run 0x01..0x15 and
 // 0xFF) is answered here, every other id falls through to VIA untouched.

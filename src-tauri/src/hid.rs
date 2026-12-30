@@ -5,8 +5,8 @@
 //! state and every matrix cell that is down or went down since the last ask.
 //! That is the only way to light the key under a finger: MO() keys send the
 //! host nothing, and a keycode seen by the OS cannot say which of two
-//! identical keys it came from. A keyboard without it still gets its layer 0
-//! drawn; the overlay just says the firmware does not answer.
+//! identical keys it came from. A keyboard without it is asked in Vial's own
+//! way instead (see `follow`).
 //!
 //! The 32-byte reply, little-endian:
 //!   [0] CMD  [1] VER  [2..5] layer_state  [6..9] default_layer_state
@@ -21,12 +21,13 @@ use std::sync::atomic::Ordering;
 use hidapi::{HidApi, HidDevice};
 use tauri::{AppHandle, Manager};
 
+use crate::follow;
 use crate::state::{self, AppState};
 
 /// QMK's raw HID interface (RAW_USAGE_PAGE / RAW_USAGE_ID).
-const USAGE_PAGE: u16 = 0xFF60;
-const USAGE: u16 = 0x61;
-const REPORT: usize = 32;
+pub const USAGE_PAGE: u16 = 0xFF60;
+pub const USAGE: u16 = 0x61;
+pub const REPORT: usize = 32;
 
 pub const CMD: u8 = 0xA3;
 pub const VER: u8 = 1;
@@ -45,7 +46,8 @@ const RETRY: Duration = Duration::from_secs(1);
 pub struct Reply {
     pub layer_state: u32,
     pub default_layer_state: u32,
-    pub rows: Vec<u16>,
+    /// Bit = column.
+    pub rows: Vec<u32>,
     pub knob: u8,
 }
 
@@ -78,16 +80,9 @@ pub fn parse(buf: &[u8], rows: usize) -> Answer {
     Answer::Reply(Reply {
         layer_state: u32_at(buf, 2),
         default_layer_state: u32_at(buf, 6),
-        rows: (0..rows).map(|r| u16::from_le_bytes([buf[rows_at + 2 * r], buf[rows_at + 2 * r + 1]])).collect(),
+        rows: (0..rows).map(|r| u16::from_le_bytes([buf[rows_at + 2 * r], buf[rows_at + 2 * r + 1]]).into()).collect(),
         knob: buf[rows_at + 2 * rows],
     })
-}
-
-pub fn open(api: &mut HidApi, vid: u16, pid: u16) -> Option<HidDevice> {
-    let _ = api.refresh_devices();
-    api.device_list()
-        .find(|d| d.vendor_id() == vid && d.product_id() == pid && d.usage_page() == USAGE_PAGE && d.usage() == USAGE)
-        .and_then(|d| d.open_device(api).ok())
 }
 
 /// One ask. `Ok(None)` is a timeout; an `Err` means the device went away.
@@ -118,25 +113,8 @@ pub fn ask(dev: &HidDevice, rows: usize) -> hidapi::HidResult<Option<Answer>> {
     Ok(None)
 }
 
-/// The keyboard the registered layout names, and the generation it came from.
-struct Target {
-    vid: u16,
-    pid: u16,
-    rows: usize,
-    fits: bool,
-    generation: u64,
-}
-
-fn target(app: &AppHandle) -> Option<Target> {
-    let state = app.state::<AppState>();
-    let generation = state.generation.load(Ordering::SeqCst);
-    let files = state.files.lock().unwrap();
-    let l = files.layout.as_ref()?;
-    Some(Target { vid: l.vid, pid: l.pid, rows: l.rows, fits: l.rows <= MAX_ROWS && l.cols <= MAX_COLS, generation })
-}
-
 /// Keep asking for as long as the app runs; reconnect when unplugged or when
-/// a different layout is registered.
+/// a different keyboard is chosen.
 pub fn spawn(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -147,27 +125,23 @@ pub fn spawn(app: &AppHandle) {
                 return;
             }
         };
+        let state = app.state::<AppState>();
+        follow::resume(&app, &mut api);
         loop {
-            match target(&app) {
-                Some(t) if !t.fits => state::set_board(&app, state::Link::TooLarge, None),
-                Some(t) => {
-                    if let Some(dev) = open(&mut api, t.vid, t.pid) {
-                        let current = |app: &AppHandle| app.state::<AppState>().generation.load(Ordering::SeqCst);
-                        while current(&app) == t.generation {
-                            match ask(&dev, t.rows) {
-                                Ok(Some(Answer::Reply(r))) => state::set_board(&app, state::Link::Up, Some(r)),
-                                Ok(Some(Answer::Old(v))) => state::set_board(&app, state::Link::OldFirmware(v), None),
-                                Ok(_) => {}
-                                Err(_) => break,
-                            }
-                            std::thread::sleep(PERIOD);
-                        }
-                    }
-                    state::set_board(&app, state::Link::Down, None);
-                }
+            if state.add.swap(false, Ordering::SeqCst) {
+                follow::add(&app, &mut api);
+            }
+            let generation = state.generation.load(Ordering::SeqCst);
+            let layout = state.files.lock().unwrap().layout.clone();
+            let stale =
+                || state.generation.load(Ordering::SeqCst) != generation || state.add.load(Ordering::SeqCst);
+            match layout {
+                Some(l) => follow::follow(&app, &mut api, &l, stale),
                 None => state::set_board(&app, state::Link::Down, None),
             }
-            std::thread::sleep(RETRY);
+            if !stale() {
+                std::thread::sleep(RETRY);
+            }
         }
     });
 }

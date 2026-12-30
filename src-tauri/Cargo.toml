@@ -1,8 +1,8 @@
 [package]
 name = "hotaru-overlay"
 # The only place the version is written; tauri.conf.json falls back to it.
-version = "0.1.0"
-description = "Keymap overlay for VIA keyboards"
+version = "0.2.0"
+description = "Keymap overlay for Vial keyboards"
 authors = ["sueuegunn"]
 license = "MIT"
 edition = "2021"
@@ -28,3 +28,4 @@ tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+lzma-rs = "0.3"

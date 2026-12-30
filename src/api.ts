@@ -1,6 +1,5 @@
-// The Rust side owns the state; this page only reads it. Everything that
-// changes state is driven from the tray menu or the keyboard, so there are no
-// setters here.
+// The Rust side owns the state; the overlay page only reads it. The settings
+// page has its own calls in settings.ts.
 import { invoke } from "@tauri-apps/api/core";
 
 import type { HostLayout } from "./keycodes";
@@ -8,8 +7,11 @@ import type { HostLayout } from "./keycodes";
 export type Link =
   | { kind: "down" }
   | { kind: "up" }
-  | { kind: "old_firmware"; version: number }
+  | { kind: "locked" }
   | { kind: "too_large" };
+
+/** state.rs's Stage: watching for the hold, asking before an unlock, unlocking. */
+export type Stage = "hold" | "confirm" | "unlock";
 
 export type StatePayload = {
   enabled: boolean;
@@ -26,6 +28,10 @@ export type StatePayload = {
   pressed: number[];
   /** Encoder 0. Bit 0: turned CCW since the last ask, bit 1: CW. */
   knob: number;
+  /** While a keyboard is being added: where that stands. */
+  adding: Stage | null;
+  /** How long its keys have been held, 0 to 1. */
+  progress: number;
 };
 
 /** A KLE key in key units, turned `r` degrees clockwise about (rx, ry). */
@@ -52,11 +58,13 @@ export type Keymap = {
   encoders: [string, string][][];
 };
 
-/** The registered files as last read; `problem` is shown instead of the board. */
+/** The shown keyboard as last read; `problem` is shown instead of the board. */
 export type Files = {
   layout: Layout | null;
   keymap: Keymap | null;
   problem: string | null;
+  /** [row, col] of the keys to hold to unlock. */
+  hold: [number, number][];
 };
 
 export const getState = () => invoke<StatePayload>("get_state");

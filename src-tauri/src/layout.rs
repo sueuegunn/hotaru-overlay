@@ -1,18 +1,25 @@
-//! Where the keys are: a VIA definition (the JSON you load into usevia.app's
-//! Design tab), read at run time from whatever file the user registered.
+//! Where the keys are: a definition in VIA's format, which `vial` reads out of
+//! the keyboard.
 //!
 //! The parts used:
 //! - `vendorId` / `productId` - which keyboard to ask over raw HID
 //! - `matrix.rows` / `matrix.cols` - the size of the keymap
 //! - `layouts.keymap` - the board as KLE rows. Each key's top-left legend is
 //!   its matrix cell `"row,col"`. VIA's other legends that matter here:
-//!   slot 8 `"group,choice"` marks a layout option (only choice 0 is drawn,
-//!   which is what VIA shows until told otherwise), slot 9 `"e"` marks an
+//!   slot 3 (bottom right) `"group,choice"` marks a layout option (the one
+//!   chosen in the keyboard is drawn), slot 9 `"e"` marks an
 //!   encoder whose top-left legend is `"index,direction"`, and slot 9 `"eN"`
 //!   is one key standing for both directions of encoder N.
+//!
+//! `vial` adds one more entry, `OURS`: the keyboard's id and the layout options
+//! chosen in it.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+/// The entry `vial` adds to the definitions it saves.
+pub const OURS: &str = "hotaruVial";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Bounds {
@@ -150,6 +157,59 @@ fn corners(p: &Place) -> [(f64, f64); 4] {
     ]
 }
 
+/// The choice made in each option group, unpacked from the number the keyboard
+/// stores: the last label's bits lowest. A plain string is a yes/no option; a
+/// list is its name and then its choices.
+fn choices(labels: &Value, mut packed: u64) -> Vec<usize> {
+    let mut out: Vec<usize> = labels
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|l| {
+            let n = l.as_array().map_or(2, |a| a.len().saturating_sub(1).max(1));
+            let bits = usize::BITS - (n - 1).leading_zeros();
+            let v = packed & ((1u64 << bits) - 1);
+            packed >>= bits;
+            v as usize
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// Keep the chosen keys of each option group, moved to where choice 0 is
+/// drawn: a definition lays the alternatives out beside the board.
+fn choose(items: Vec<Item>, chosen: &[usize]) -> Vec<Item> {
+    let option = |i: &Item| i.legends.get(3).and_then(|s| pair(s));
+    let mut corner: HashMap<(usize, usize), (f64, f64)> = HashMap::new();
+    for i in &items {
+        if let Some(o) = option(i) {
+            let at = corner.entry(o).or_insert((f64::INFINITY, f64::INFINITY));
+            for (x, y) in corners(&i.place) {
+                *at = (at.0.min(x), at.1.min(y));
+            }
+        }
+    }
+    items
+        .into_iter()
+        .filter_map(|mut i| {
+            let Some((group, choice)) = option(&i) else { return Some(i) };
+            if choice != chosen.get(group).copied().unwrap_or(0) {
+                return None;
+            }
+            if let (Some(from), Some(to)) = (corner.get(&(group, choice)), corner.get(&(group, 0))) {
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                i.place.x += dx;
+                i.place.rx += dx;
+                i.place.y += dy;
+                i.place.ry += dy;
+            }
+            Some(i)
+        })
+        .collect()
+}
+
 pub fn parse(text: &str) -> Result<Layout, String> {
     let via: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let dim = |k: &str| via["matrix"][k].as_u64().map(|n| n as usize);
@@ -160,16 +220,10 @@ pub fn parse(text: &str) -> Result<Layout, String> {
 
     let mut keys = Vec::new();
     let mut encoders = Vec::new();
-    for item in unkle(kle)? {
+    let chosen = choices(&via["layouts"]["labels"], via[OURS]["layoutOptions"].as_u64().unwrap_or(0));
+    let items = unkle(kle)?.into_iter().filter(|i| !i.decal).collect();
+    for item in choose(items, &chosen) {
         let slot = |i: usize| item.legends.get(i).map(String::as_str).unwrap_or("");
-        if item.decal {
-            continue;
-        }
-        if let Some((_, choice)) = pair(slot(8)) {
-            if choice != 0 {
-                continue;
-            }
-        }
         if let Some(enc) = slot(9).strip_prefix('e') {
             let (index, dir) = match (enc, pair(slot(0))) {
                 ("", Some((index, dir))) if dir < 2 => (index, Some(dir as u8)),
@@ -177,6 +231,10 @@ pub fn parse(text: &str) -> Result<Layout, String> {
                 (n, _) => (n.parse().map_err(|_| format!("encoder legend \"e{n}\""))?, None),
             };
             encoders.push(Encoder { index, dir, place: item.place });
+            continue;
+        }
+        // Vial's own app passes over keys that name no cell.
+        if pair(slot(0)).is_none() {
             continue;
         }
         let Some((row, col)) = pair(slot(0)).filter(|&(r, c)| r < rows && c < cols) else {
@@ -227,8 +285,25 @@ mod tests {
 
     #[test]
     fn options_decals_and_metadata_are_skipped() {
-        let l = parse(&def(r#"[{"name":"meta"},["0,0\n\n\n\n\n\n\n\n0,0","0,0\n\n\n\n\n\n\n\n0,1",{"d":true},"x"]]"#)).unwrap();
+        let l = parse(&def(r#"[{"name":"meta"},["0,0\n\n\n0,0","0,0\n\n\n0,1",{"d":true},"x"]]"#)).unwrap();
         assert_eq!(l.keys.len(), 1);
+    }
+
+    #[test]
+    fn options_unpack_last_label_lowest() {
+        let labels = serde_json::json!(["Split", ["Bottom", "a", "b", "c"], ["One", "a"], "Iso"]);
+        assert_eq!(choices(&labels, 0b1_10_1), vec![1, 2, 0, 1]);
+        assert_eq!(choices(&Value::Null, 5), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_chosen_option_moves_into_place() {
+        let text = def(r#"[["0,0",{"w":2},"0,1\n\n\n0,0",{"x":1},"0,1\n\n\n0,1","0,2\n\n\n0,1"]]"#)
+            .replacen("\"layouts\":{", "\"hotaruVial\":{\"layoutOptions\":1},\"layouts\":{\"labels\":[\"Split\"],", 1);
+        let l = parse(&text).unwrap();
+        let at: Vec<_> = l.keys.iter().map(|k| (k.col, k.place.x, k.place.w)).collect();
+        assert_eq!(at, vec![(0, 0.0, 1.0), (1, 1.0, 1.0), (2, 2.0, 1.0)]);
+        assert_eq!(l.bounds.w, 3.0);
     }
 
     #[test]

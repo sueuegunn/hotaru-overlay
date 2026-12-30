@@ -69,6 +69,8 @@ const BASE: Record<string, string> = {
   KC_MS_LEFT: "M←", KC_MS_L: "M←", MS_LEFT: "M←",
   KC_MS_RIGHT: "M→", KC_MS_R: "M→", MS_RGHT: "M→",
 
+  KC_GESC: "Esc", CW_TOGG: "CapsW", FN_MO13: "Fn1", FN_MO23: "Fn2",
+
   QK_BOOTLOADER: "Boot", QK_BOOT: "Boot", RESET: "Boot",
   QK_REBOOT: "Reboot", QK_CLEAR_EEPROM: "EEclr", EE_CLR: "EEclr",
 };
@@ -123,6 +125,11 @@ const MOD_TAP: Record<string, string> = {
   GUI_T: "⌘", SFT_T: "⇧", MEH_T: "Meh", HYPR_T: "Hyper", ALL_T: "Hyper",
 };
 
+/** "MOD_LCTL|MOD_LSFT" (or a bare "LSFT") -> "⌃⇧". */
+function mods(arg: string): string {
+  return arg.split("|").map((m) => MOD_PREFIX[m.trim().replace(/^MOD_/, "")] ?? m.trim()).join("");
+}
+
 /** Split "MO(1)" into ["MO", ["1"]]; returns null for a plain keycode. */
 function call(code: string): [string, string[]] | null {
   const m = /^([A-Z0-9_]+)\((.*)\)$/.exec(code);
@@ -167,6 +174,7 @@ export function legend(code: string | undefined | null, host: HostLayout = "us")
         return `TG${args[0]}`;
       case "TT":
         return `TT${args[0]}`;
+      case "PDF":
       case "DF":
         return `DF${args[0]}`;
       case "OSL":
@@ -174,11 +182,11 @@ export function legend(code: string | undefined | null, host: HostLayout = "us")
       case "LT":
         return `L${args[0]}\n${legend(args[1], host)}`;
       case "LM":
-        return `L${args[0]}\n${MOD_PREFIX[args[1]] ?? args[1]}`;
+        return `L${args[0]}\n${mods(args[1])}`;
       case "MT":
-        return `${MOD_PREFIX[args[0]] ?? args[0]}\n${legend(args[1], host)}`;
+        return `${mods(args[0])}\n${legend(args[1], host)}`;
       case "OSM":
-        return `${MOD_PREFIX[args[0]] ?? args[0]}\nOS`;
+        return `${mods(args[0])}\nOS`;
       case "TD":
         return `TD${args[0]}`;
       case "MACRO":
@@ -195,6 +203,7 @@ export function legend(code: string | undefined | null, host: HostLayout = "us")
 
   if (/^M\d+$/.test(raw)) return raw; // Vial macro
   if (/^KC_F\d+$/.test(raw)) return raw.slice(3);
+  if (/^KC_P\d$/.test(raw)) return raw.slice(4); // keypad digits
   if (/^KC_[A-Z0-9]$/.test(raw)) return raw.slice(3);
   if (raw.startsWith("KC_")) return raw.slice(3);
   return raw; // already a hand written legend

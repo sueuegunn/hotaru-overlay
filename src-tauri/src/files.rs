@@ -1,155 +1,123 @@
-//! The two files the user registers, and keeping them read.
+//! What was read out of each registered keyboard, kept on disk so it can be
+//! drawn before the keyboard answers.
 //!
-//! Nothing about any keyboard is built in. The paths live in the settings
-//! file, so once registered they are what the app starts with; until then the
-//! overlay says what to register instead of drawing. Both files are re-read
-//! whenever their mtime or size moves, so saving from VIA shows up within a
-//! second.
+//! Nothing about any keyboard is built in; until one is registered the overlay
+//! says how to instead of drawing.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::state::{self, AppState, Files};
+use crate::vial::Board;
 use crate::{keymap, layout};
-
-#[derive(Clone, Copy)]
-pub enum Which {
-    Layout,
-    Keymap,
-}
-
-impl Which {
-    fn title(self) -> &'static str {
-        match self {
-            Which::Layout => "配置ファイル（VIA の定義 .json）を選んでください",
-            Which::Keymap => "キーマップ（VIA の Save で保存した .layout.json）を選んでください",
-        }
-    }
-}
 
 fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
-/// Both files as the settings name them, or why not.
-pub fn read_all(layout_file: Option<&Path>, keymap_file: Option<&Path>) -> Files {
-    let problem = |text: String| Files { problem: Some(text), ..Files::default() };
+/// The keymap file that goes with a layout file.
+fn keymap_file(layout_file: &Path) -> PathBuf {
+    layout_file.with_extension("layout.json")
+}
+
+/// Both files of a keyboard, or why not.
+fn read_all(layout_file: Option<&Path>) -> Files {
     let Some(lp) = layout_file else {
-        return problem(
-            "配置ファイルが未登録です。\nトレイのメニュー「配置ファイルを選ぶ…」から、VIA の定義ファイル（.json）を選んでください。".into(),
-        );
-    };
-    let layout = match read(lp).and_then(|t| layout::parse(&t)) {
-        Ok(l) => l,
-        Err(e) => return problem(format!("配置ファイルを読めません:\n{}\n{e}", lp.display())),
-    };
-    let Some(kp) = keymap_file else {
         return Files {
             problem: Some(
-                "キーマップが未登録です。\nVIA の Save で保存した .layout.json を、トレイのメニュー「キーマップを選ぶ…」から選んでください。".into(),
+                "キーボードが未登録です。\nVial 対応のキーボードを USB でつなぎ、トレイのメニュー「設定」でキーボードを追加してください。".into(),
             ),
-            layout: Some(layout),
-            keymap: None,
+            ..Files::default()
         };
     };
-    match read(kp).and_then(|t| keymap::parse(&t, &layout)) {
-        Ok(km) => Files { layout: Some(layout), keymap: Some(km), problem: None },
+    let both = || -> Result<_, String> {
+        let layout = layout::parse(&read(lp)?)?;
+        let keymap = keymap::parse(&read(&keymap_file(lp))?, &layout)?;
+        Ok((layout, keymap))
+    };
+    match both() {
+        Ok((l, k)) => Files { layout: Some(l), keymap: Some(k), ..Files::default() },
         Err(e) => Files {
-            problem: Some(format!("キーマップを読めません:\n{}\n{e}", kp.display())),
-            layout: Some(layout),
-            keymap: None,
+            problem: Some(format!(
+                "登録したキーボードを読めません。トレイのメニュー「設定」でキーボードを追加し直してください。\n{}\n{e}",
+                lp.display()
+            )),
+            ..Files::default()
         },
     }
 }
 
-fn paths(app: &AppHandle) -> (Option<PathBuf>, Option<PathBuf>) {
-    let s = app.state::<AppState>().settings.lock().unwrap().clone();
-    (s.layout_file, s.keymap_file)
-}
-
-/// Read both files again and tell the page, the tray and the HID thread.
+/// Read the shown keyboard again and tell the pages, the tray and the HID thread.
 pub fn reload(app: &AppHandle) {
-    let (lp, kp) = paths(app);
-    let files = read_all(lp.as_deref(), kp.as_deref());
     let state = app.state::<AppState>();
+    let layout_file = state.settings.lock().unwrap().layout_file.clone();
+    let files = read_all(layout_file.as_deref());
     let moved = state.files.lock().unwrap().layout != files.layout;
-    *state.files.lock().unwrap() = files.clone();
+    // A pinned layer the new keymap does not have would draw nothing.
+    let count = files.keymap.as_ref().map_or(0, |k| k.layers.len());
+    state.debug_layer.lock().unwrap().take_if(|n| usize::from(*n) >= count);
+    *state.files.lock().unwrap() = files;
     if moved {
         state.generation.fetch_add(1, Ordering::SeqCst);
     }
-    let _ = app.emit("files-changed", files);
-    crate::tray::refresh_layers(app);
+    let _ = app.emit("files-changed", state::shown_files(app));
     state::publish(app);
 }
 
-pub fn set(app: &AppHandle, which: Which, path: PathBuf) {
-    {
-        let state = app.state::<AppState>();
-        let mut s = state.settings.lock().unwrap();
-        match which {
-            Which::Layout => s.layout_file = Some(path),
-            Which::Keymap => s.keymap_file = Some(path),
-        }
+/// Where the files are kept, two per keyboard: `<uid>.json` and
+/// `<uid>.layout.json`.
+fn boards_dir(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join("keyboards"))
+}
+
+pub fn is_board(app: &AppHandle, path: &Path) -> bool {
+    boards_dir(app).is_some_and(|d| path.starts_with(d))
+}
+
+/// Write a file only when its content moved. Renamed into place, so going
+/// away in the middle never leaves half of it.
+fn update(path: &Path, text: &str) -> std::io::Result<bool> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(false);
     }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+/// Save what a keyboard said: its layout file, and whether anything changed.
+pub fn save_board(app: &AppHandle, board: &Board, keymap: &str) -> Result<(PathBuf, bool), String> {
+    let dir = boards_dir(app).ok_or("設定の置き場所がわかりません")?;
+    let lp = dir.join(format!("{:016x}.json", board.uid));
+    let write = || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(update(&lp, &board.definition.to_string())? | update(&keymap_file(&lp), keymap)?)
+    };
+    let moved = write().map_err(|e: std::io::Error| format!("{}: {e}", dir.display()))?;
+    Ok((lp, moved))
+}
+
+/// The registered keyboards: layout file and name.
+pub fn boards(app: &AppHandle) -> Vec<(PathBuf, String)> {
+    let Some(entries) = boards_dir(app).and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
+    let mut found: Vec<_> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.to_str().is_some_and(|p| p.ends_with(".json") && !p.ends_with(".layout.json")))
+        .filter_map(|p| Some((layout::parse(&read(&p).ok()?).ok()?.name, p)))
+        .map(|(name, p)| (p, name))
+        .collect();
+    found.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+    found
+}
+
+/// Draw a registered keyboard from now on, by its layout file.
+pub fn use_board(app: &AppHandle, layout_file: PathBuf) {
+    app.state::<AppState>().settings.lock().unwrap().layout_file = Some(layout_file);
     state::persist(app);
     reload(app);
-}
-
-/// Ask for a file with the system dialog. `then_keymap` goes straight on to
-/// the keymap when there is none yet - the first-run path.
-pub fn pick(app: &AppHandle, which: Which, then_keymap: bool) {
-    let handle = app.clone();
-    app.dialog().file().set_title(which.title()).add_filter("JSON", &["json"]).pick_file(move |chosen| {
-        let Some(path) = chosen.and_then(|p| p.into_path().ok()) else { return };
-        set(&handle, which, path);
-        if then_keymap && paths(&handle).1.is_none() {
-            pick(&handle, Which::Keymap, false);
-        }
-    });
-}
-
-/// On a first start (nothing registered yet) open the dialogs by themselves,
-/// since the overlay window cannot be clicked.
-pub fn first_run(app: &AppHandle) {
-    match paths(app) {
-        (None, _) => pick(app, Which::Layout, true),
-        (Some(_), None) => pick(app, Which::Keymap, false),
-        _ => {}
-    }
-}
-
-/// A file's mtime and size. The size is there for a browser's save: Chrome
-/// empties the chosen file first and writes it later, and the second step
-/// can keep the first step's mtime, which alone left the empty read standing.
-type Stamp = Option<(SystemTime, u64)>;
-
-fn stamps(app: &AppHandle) -> [Stamp; 2] {
-    let (lp, kp) = paths(app);
-    let m = |p: Option<PathBuf>| p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| Some((m.modified().ok()?, m.len())));
-    [m(lp), m(kp)]
-}
-
-/// Poll both stamps once a second and reload when either moves. A new
-/// registration moves them too, which only costs one extra read.
-pub fn watch(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut seen = stamps(&app);
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let now = stamps(&app);
-            if now != seen {
-                seen = now;
-                // VIA writes the file in one go, but give a slow writer a beat.
-                std::thread::sleep(Duration::from_millis(100));
-                reload(&app);
-            }
-        }
-    });
 }
 
 #[cfg(test)]
@@ -158,13 +126,18 @@ mod tests {
 
     #[test]
     fn nothing_registered_says_what_to_do() {
-        let f = read_all(None, None);
-        assert!(f.layout.is_none() && f.problem.unwrap().contains("配置ファイルを選ぶ"));
+        let f = read_all(None);
+        assert!(f.layout.is_none() && f.problem.unwrap().contains("キーボードを追加"));
     }
 
     #[test]
     fn a_missing_file_is_named() {
-        let f = read_all(Some(Path::new("no-such-definition.json")), None);
-        assert!(f.problem.unwrap().contains("no-such-definition.json"));
+        let f = read_all(Some(Path::new("no-such-keyboard.json")));
+        assert!(f.problem.unwrap().contains("no-such-keyboard.json"));
+    }
+
+    #[test]
+    fn the_two_files_go_together() {
+        assert_eq!(keymap_file(Path::new("k/4a0d.json")), Path::new("k/4a0d.layout.json"));
     }
 }

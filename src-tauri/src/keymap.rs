@@ -1,9 +1,8 @@
-//! What the keys type: VIA's own save file (the `.layout.json` its Save
-//! button writes), read at run time from whatever file the user registered.
+//! What the keys type, in the format of VIA's own save file, which is what
+//! `vial` writes the keymap it read out of the keyboard in.
 //!
 //! `layers[l][row * cols + col]` is VIA's flat order, and `encoders[e][l]` is
-//! `[ccw, cw]`. `vendorProductId` (vid << 16 | pid) says which keyboard the
-//! file came from, which is how a keymap for another board is caught.
+//! `[ccw, cw]`.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +17,7 @@ pub struct Keymap {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ViaSave {
-    #[serde(default)]
-    vendor_product_id: Option<u32>,
     layers: Vec<Vec<String>>,
     #[serde(default)]
     encoders: Vec<Vec<[String; 2]>>,
@@ -29,18 +25,6 @@ struct ViaSave {
 
 pub fn parse(text: &str, layout: &Layout) -> Result<Keymap, String> {
     let save: ViaSave = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if let Some(id) = save.vendor_product_id {
-        let want = u32::from(layout.vid) << 16 | u32::from(layout.pid);
-        if id != want {
-            return Err(format!(
-                "this keymap is for {:04x}:{:04x}, the layout is {:04x}:{:04x}",
-                id >> 16,
-                id & 0xffff,
-                layout.vid,
-                layout.pid
-            ));
-        }
-    }
     if save.layers.is_empty() {
         return Err("no layers".into());
     }
@@ -71,12 +55,6 @@ mod tests {
         .unwrap();
         assert_eq!(km.layers.len(), 2);
         assert_eq!(km.encoders[0][0], ["KC_VOLD".to_string(), "KC_VOLU".to_string()]);
-    }
-
-    #[test]
-    fn another_keyboards_keymap_is_refused() {
-        let e = parse(r#"{"vendorProductId":1,"layers":[["KC_A","KC_B"]]}"#, &layout()).unwrap_err();
-        assert!(e.contains("0000:0001"), "{e}");
     }
 
     #[test]

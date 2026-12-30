@@ -84,11 +84,39 @@ body {
   font-weight: 600;
 }
 
-/* A KC_TRNS cell showing what it falls through to on a layer below. */
+/* A KC_TRNS cell showing what it falls through to on a layer below, or a key
+   with nothing assigned. */
 .key.dim {
   background: rgba(255, 255, 255, 0.18);
   color: rgba(255, 255, 255, 0.38);
   font-weight: 500;
+}
+
+/* The keys to hold to unlock a Vial keyboard. */
+.key.hold {
+  background: #ffd23f;
+  outline: 2px solid #fff;
+}
+
+/* How long they have been held; takes no room, so the board does not move. */
+.progress {
+  display: none;
+  align-self: stretch;
+  height: 4px;
+  margin-bottom: -4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.progress.on {
+  display: block;
+}
+.progress::before {
+  content: "";
+  display: block;
+  width: calc(var(--done, 0) * 100%);
+  height: 100%;
+  border-radius: inherit;
+  background: #ffd23f;
 }
 
 /* Down now, or tapped since the last ask. Last in the file so it wins over

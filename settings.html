@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>hotaru-overlayの設定</title>
+    <link rel="stylesheet" href="/src/settings.css" />
+  </head>
+  <body>
+    <!-- Windows only; see settings.rs. -->
+    <header id="bar" hidden>
+      <span id="title"></span>
+      <button id="minimize" type="button" tabindex="-1" aria-label="最小化">
+        <svg viewBox="0 0 10 10"><path d="M0 5.5H10" /></svg>
+      </button>
+      <button id="close" type="button" tabindex="-1" aria-label="閉じる">
+        <svg viewBox="0 0 10 10"><path d="M0 0L10 10M10 0L0 10" /></svg>
+      </button>
+    </header>
+    <main id="main">
+      <section>
+        <h2>キーボード</h2>
+        <div class="pick">
+          <select id="keyboards" aria-label="表示するキーボード"></select>
+          <button id="add" type="button">追加</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>表示</h2>
+        <label class="row"><span>オーバーレイを表示</span><input id="enabled" type="checkbox" /></label>
+        <label class="row">
+          <span>不透明度</span>
+          <span class="slider"><input id="opacity" type="range" min="30" max="100" step="5" /><output id="opacity-value"></output></span>
+        </label>
+        <div class="row">
+          <span>位置</span>
+          <div id="position" class="grid" role="radiogroup" aria-label="位置"></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>凡例</h2>
+        <label class="row">
+          <span>配列</span>
+          <select id="host-layout">
+            <option value="us">US</option>
+            <option value="jis">JIS</option>
+          </select>
+        </label>
+        <label class="row"><span>レイヤー</span><select id="layer"></select></label>
+      </section>
+
+      <section>
+        <h2>起動</h2>
+        <label class="row"><span>ログイン時に起動</span><input id="autostart" type="checkbox" /></label>
+      </section>
+    </main>
+    <div id="adding" hidden>
+      <div class="box" role="dialog" aria-labelledby="adding-title" aria-describedby="adding-text">
+        <h2 id="adding-title"></h2>
+        <p id="adding-text"></p>
+        <div class="buttons">
+          <button id="cancel" type="button">中断</button>
+          <button id="start" type="button">開始</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/settings.ts"></script>
+  </body>
+</html>
